@@ -6,10 +6,7 @@ set_source_files_properties("wheat_field.S" PROPERTIES
     OBJECT_DEPENDS "${painting_asset}")
 add_executable(imgui_psp_demo "main.cpp" "wheat_field.S")
 set_property(TARGET imgui_psp_demo PROPERTY CXX_STANDARD 17)
-target_link_libraries(imgui_psp_demo PRIVATE imgui)
-target_link_libraries(imgui_psp_demo PRIVATE pspdebug)
-target_link_libraries(imgui_psp_demo PRIVATE pspge)
-target_link_libraries(imgui_psp_demo PRIVATE pspdisplay)
+target_link_libraries(imgui_psp_demo PRIVATE imgui pspdebug pspdisplay)
 
 create_pbp_file(
     TARGET imgui_psp_demo

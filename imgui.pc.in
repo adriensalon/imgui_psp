@@ -7,4 +7,5 @@ Name: imgui
 Description: Dear ImGui: Bloat-free Graphical User interface for C++ with minimal dependencies (docking branch)
 Version: @imgui_version@
 Libs: -L${libdir} -limgui
+Libs.private: -lintrafont
 Cflags: -I${includedir} -DIMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS

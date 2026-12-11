@@ -15,7 +15,7 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define SCREEN_HEIGHT 272
 
 // GU command list
-static unsigned int __attribute__((aligned(16))) _gu_command_list[262144];
+static unsigned int __attribute__((aligned(16))) gu_command_list[262144];
 
 int _exit_callback(int arg1, int arg2, void* common)
 {
@@ -25,8 +25,8 @@ int _exit_callback(int arg1, int arg2, void* common)
 
 int _callback_thread(SceSize args, void* argp)
 {
-    const int _cbid = sceKernelCreateCallback("exit_callback", _exit_callback, nullptr);
-    sceKernelRegisterExitCallback(_cbid);
+    const int cbid = sceKernelCreateCallback("exit_callback", _exit_callback, nullptr);
+    sceKernelRegisterExitCallback(cbid);
     sceKernelSleepThreadCB();
     return 0;
 }
@@ -52,14 +52,14 @@ int main()
     pspDebugScreenInit();
 
     // Init callbacks
-    const int _thread_id = sceKernelCreateThread("update_thread", _callback_thread, 0x11, 0xFA0, 0, 0);
-    if (_thread_id >= 0) {
-        sceKernelStartThread(_thread_id, 0, nullptr);
+    const int thread_id = sceKernelCreateThread("update_thread", _callback_thread, 0x11, 0xFA0, 0, 0);
+    if (thread_id >= 0) {
+        sceKernelStartThread(thread_id, 0, nullptr);
     }
 
     // Init GU
     sceGuInit();
-    sceGuStart(GU_DIRECT, _gu_command_list);
+    sceGuStart(GU_DIRECT, gu_command_list);
     sceGuDrawBuffer(GU_PSM_8888, (void*)0, BUFFER_WIDTH);
     sceGuDispBuffer(SCREEN_WIDTH, SCREEN_HEIGHT, (void*)(BUFFER_WIDTH * SCREEN_HEIGHT * 4), BUFFER_WIDTH);
     sceGuDepthBuffer((void*)(2 * BUFFER_WIDTH * SCREEN_HEIGHT * 4), BUFFER_WIDTH);
@@ -81,6 +81,9 @@ int main()
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
     io.MouseDrawCursor = true;
     ImGui::StyleColorsDark();
+    ImGui::GetStyle().FontSizeBase = 13.0f; // Match ImGui default font size
+    ImFont* system_font = ImGui_ImplPSP_AddSystemFont();
+    io.FontDefault = system_font;
     if (!ImGui_ImplPSP_Init()) {
         pspDebugScreenPrintf("Impossible to init PSP ImGui backend");
         ImGui::DestroyContext();
@@ -113,7 +116,7 @@ int main()
         ImGui::Render();
         ImDrawData* draw_data = ImGui::GetDrawData();
 
-        sceGuStart(GU_DIRECT, _gu_command_list);
+        sceGuStart(GU_DIRECT, gu_command_list);
         sceGuClearColor(0xFF0000FF);
         sceGuClear(GU_COLOR_BUFFER_BIT);
 

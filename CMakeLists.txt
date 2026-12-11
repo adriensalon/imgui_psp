@@ -16,7 +16,7 @@ add_library(imgui STATIC ${imgui_sources})
 set_target_properties(imgui PROPERTIES CXX_STANDARD 17)
 target_compile_definitions(imgui PRIVATE IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 target_include_directories(imgui PUBLIC "external/imgui")
-target_link_libraries(imgui PUBLIC pspctrl pspgu psprtc)
+target_link_libraries(imgui PRIVATE intrafont PUBLIC pspctrl pspgu pspge psprtc)
 target_include_directories(imgui PUBLIC "include")
 
 if(IMGUIPSP_BUILD_DEMO)

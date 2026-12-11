@@ -37,3 +37,9 @@ IMGUI_IMPL_API ImTextureID ImGui_ImplPSP_WrapTexture(const void* pixels, int wid
 // Call before sceGuTerm() and stop using the handle in subsequent ImGui draws.
 // Frees the pixel buffer for created textures. The caller retains ownership for wrapped textures.
 IMGUI_IMPL_API void ImGui_ImplPSP_DestroyTexture(ImTextureID texture_id);
+
+// Registers a firmware Latin face (ltn0.pgf through ltn15.pgf) at its native bitmap size.
+// Call after ImGui::CreateContext() and before ImGui_ImplPSP_Init().
+// A null range uses ImGui's default Latin range. Keep custom ranges alive while the atlas uses them.
+// Returns nullptr when the requested firmware font cannot be loaded.
+IMGUI_IMPL_API ImFont* ImGui_ImplPSP_AddSystemFont(int font_index = 0, const ImWchar* glyph_ranges = nullptr);
