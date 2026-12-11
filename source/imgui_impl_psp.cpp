@@ -1,12 +1,17 @@
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <malloc.h>
-#include <math.h>
+#include <new>
 
 #include <pspctrl.h>
 #include <pspgu.h>
 #include <psprtc.h>
+#include <psputils.h>
 
-#include "imgui.h"
 #include "backends/imgui_impl_psp.h"
+#include "imgui.h"
 
 namespace {
 
@@ -16,31 +21,152 @@ struct _psp_vertex {
     float x, y, z;
 };
 
+struct _psp_texture {
+    const void* pixels;
+    int width, height;
+    int gu_width, gu_height;
+    int stride; // In pixels
+    int pixel_format;
+    bool swizzled;
+    bool owns_pixels;
+};
+
 constexpr int _psp_screen_width = 480;
 constexpr int _psp_screen_height = 272;
 constexpr int _psp_pad_deadzone = 20;
 constexpr float _psp_pad_speed = 5.0f;
+constexpr int _psp_max_texture_size = 512;
+constexpr int _psp_max_texture_stride = 1024;
+constexpr int _psp_texture_alignment = 16;
+constexpr int _psp_swizzle_block_height = 8;
 
-static void* _font_texture = nullptr;
-static int _font_texture_width = 0;
-static int _font_texture_height = 0;
-static int _font_texture_pot_width = 0;
-static int _font_texture_pot_height = 0;
+static ImTextureID _font_texture = ImTextureID_Invalid;
 static ImVec2 _mouse_position(240, 136); // Center
 
 static int _next_pot(const int v)
 {
     int _result = 1;
-    while (_result < v && _result < 512) {
+    while (_result < v) {
         _result <<= 1;
     }
     return _result;
 }
+
+static int _texture_bytes_per_pixel(int pixel_format)
+{
+    switch (pixel_format) {
+    case GU_PSM_5650:
+    case GU_PSM_5551:
+    case GU_PSM_4444:
+        return 2;
+    case GU_PSM_8888:
+        return 4;
+    default:
+        return 0;
+    }
+}
+}
+
+IMGUI_IMPL_API ImTextureID ImGui_ImplPSP_CreateTexture(const void* pixels, int width, int height, int pixel_format, bool swizzled)
+{
+    const int bytes_per_pixel = _texture_bytes_per_pixel(pixel_format);
+    if (bytes_per_pixel == 0 || !pixels || width < 1 || height < 1
+        || width > _psp_max_texture_size || height > _psp_max_texture_size) {
+        return ImTextureID_Invalid;
+    }
+
+    const int gu_width = _next_pot(width);
+    const int gu_height = _next_pot(height);
+    const int min_stride = _psp_texture_alignment / bytes_per_pixel;
+    const int stride = gu_width < min_stride ? min_stride : gu_width;
+    const int stride_bytes = stride * bytes_per_pixel;
+    const int storage_height = swizzled && gu_height < _psp_swizzle_block_height ? _psp_swizzle_block_height : gu_height;
+    const int texture_size = stride_bytes * storage_height;
+
+    unsigned char* storage = static_cast<unsigned char*>(memalign(_psp_texture_alignment, texture_size));
+    if (!storage) {
+        return ImTextureID_Invalid;
+    }
+
+    const ImTextureID texture_id = ImGui_ImplPSP_WrapTexture(storage, width, height, gu_width, gu_height, stride, pixel_format, swizzled);
+    if (texture_id == ImTextureID_Invalid) {
+        std::free(storage);
+        return ImTextureID_Invalid;
+    }
+
+    reinterpret_cast<_psp_texture*>(texture_id)->owns_pixels = true;
+
+    if (swizzled) {
+        std::memcpy(storage, pixels, texture_size);
+    } else {
+        std::memset(storage, 0, texture_size);
+        const unsigned char* source = static_cast<const unsigned char*>(pixels);
+        const int row_bytes = width * bytes_per_pixel;
+        for (int y = 0; y < height; ++y) {
+            unsigned char* row = storage + y * stride_bytes;
+            std::memcpy(row, source + y * row_bytes, row_bytes);
+            // Extend the edge by one texel
+            if (width < gu_width) {
+                std::memcpy(row + row_bytes, row + row_bytes - bytes_per_pixel, bytes_per_pixel);
+            }
+        }
+        if (height < gu_height) {
+            std::memcpy(storage + height * stride_bytes, storage + (height - 1) * stride_bytes, stride_bytes);
+        }
+    }
+
+    sceKernelDcacheWritebackRange(storage, texture_size);
+    return texture_id;
+}
+
+IMGUI_IMPL_API ImTextureID ImGui_ImplPSP_WrapTexture(const void* pixels, int width, int height,
+    int gu_width, int gu_height, int stride, int pixel_format, bool swizzled)
+{
+    if (!pixels || reinterpret_cast<std::uintptr_t>(pixels) % _psp_texture_alignment != 0
+        || width < 1 || height < 1 || gu_width < width || gu_height < height
+        || gu_width > _psp_max_texture_size || gu_height > _psp_max_texture_size
+        || (gu_width & (gu_width - 1)) != 0 || (gu_height & (gu_height - 1)) != 0
+        || stride < gu_width || stride > _psp_max_texture_stride) {
+        return ImTextureID_Invalid;
+    }
+
+    const int bytes_per_pixel = _texture_bytes_per_pixel(pixel_format);
+    if (bytes_per_pixel == 0 || stride * bytes_per_pixel % _psp_texture_alignment != 0) {
+        return ImTextureID_Invalid;
+    }
+
+    _psp_texture* texture = new (std::nothrow) _psp_texture { pixels, width, height, gu_width, gu_height, stride, pixel_format, swizzled, false };
+    return texture ? reinterpret_cast<ImTextureID>(texture) : ImTextureID_Invalid;
+}
+
+IMGUI_IMPL_API void ImGui_ImplPSP_DestroyTexture(ImTextureID texture_id)
+{
+    if (texture_id == ImTextureID_Invalid) {
+        return;
+    }
+
+    _psp_texture* texture = reinterpret_cast<_psp_texture*>(texture_id);
+    sceGuSync(GU_SYNC_FINISH, GU_SYNC_WAIT);
+    if (texture->owns_pixels) {
+        std::free(const_cast<void*>(texture->pixels));
+    }
+
+    delete texture;
 }
 
 IMGUI_IMPL_API bool ImGui_ImplPSP_Init()
 {
     ImGuiIO& _io = ImGui::GetIO();
+
+    // Build the static font atlas through the same path as user textures
+    unsigned char* pixels = nullptr;
+    int width = 0, height = 0;
+    _io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    _font_texture = ImGui_ImplPSP_CreateTexture(pixels, width, height, GU_PSM_8888, false);
+    if (_font_texture == ImTextureID_Invalid) {
+        return false;
+    }
+    _io.Fonts->SetTexID(_font_texture);
 
     _io.BackendRendererName = "imgui_impl_pspgu";
     _io.BackendPlatformName = "imgui_impl_psp";
@@ -49,28 +175,6 @@ IMGUI_IMPL_API bool ImGui_ImplPSP_Init()
     // Display size fixed on PSP
     _io.DisplaySize = ImVec2(_psp_screen_width, _psp_screen_height);
     _io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
-
-    // Build font atlas
-    unsigned char* _pixels = nullptr;
-    int _width = 0, _height = 0;
-    _io.Fonts->GetTexDataAsRGBA32(&_pixels, &_width, &_height);
-    _font_texture_width = _width;
-    _font_texture_height = _height;
-    _font_texture_pot_width = _next_pot(_width);
-    _font_texture_pot_height = _next_pot(_height);
-    const std::size_t _texture_size = _font_texture_pot_width * _font_texture_pot_height * 4;
-    _font_texture = memalign(16, _texture_size);
-    if (!_font_texture) {
-        return false;
-    }
-    memset(_font_texture, 0, _texture_size);
-    for (int _y_index = 0; _y_index < _height; ++_y_index) {
-        memcpy(
-            (unsigned char*)_font_texture + _y_index * _font_texture_pot_width * 4,
-            _pixels + _y_index * _width * 4,
-            _width * 4);
-    }
-    _io.Fonts->TexID = (ImTextureID)_font_texture;
 
     // Init input
     sceCtrlSetSamplingCycle(0);
@@ -82,11 +186,14 @@ IMGUI_IMPL_API bool ImGui_ImplPSP_Init()
 IMGUI_IMPL_API void ImGui_ImplPSP_Shutdown()
 {
     ImGuiIO& _io = ImGui::GetIO();
-    _io.Fonts->TexID = nullptr;
-    if (_font_texture) {
-        free(_font_texture);
-        _font_texture = nullptr;
+    if (_font_texture != ImTextureID_Invalid) {
+        _io.Fonts->SetTexID(ImTextureID_Invalid);
+        ImGui_ImplPSP_DestroyTexture(_font_texture);
+        _font_texture = ImTextureID_Invalid;
     }
+    _io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+    _io.BackendRendererName = nullptr;
+    _io.BackendPlatformName = nullptr;
 }
 
 IMGUI_IMPL_API void ImGui_ImplPSP_NewFrame()
@@ -104,7 +211,7 @@ IMGUI_IMPL_API void ImGui_ImplPSP_NewFrame()
     _last_tick = _tick;
     _io.DeltaTime = _delta_time > 0.0f ? _delta_time : 1.0f / 60.0f;
 
-    SceCtrlData _controller_pad {};
+    SceCtrlData _controller_pad { };
     sceCtrlReadBufferPositive(&_controller_pad, 1);
 
     // Input
@@ -144,10 +251,7 @@ IMGUI_IMPL_API void ImGui_ImplPSP_NewFrame()
 
 IMGUI_IMPL_API void ImGui_ImplPSP_RenderDrawData(ImDrawData* draw_data)
 {
-    if (!draw_data || draw_data->TotalVtxCount == 0) {
-        return;
-    }
-    if (!_font_texture) {
+    if (!draw_data || draw_data->TotalVtxCount == 0 || _font_texture == ImTextureID_Invalid) {
         return;
     }
 
@@ -158,31 +262,23 @@ IMGUI_IMPL_API void ImGui_ImplPSP_RenderDrawData(ImDrawData* draw_data)
     sceGuEnable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
     sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexMode(GU_PSM_8888, 0, 0, GU_FALSE);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
 
     // No extra scaling/offset on texture
     sceGuTexScale(1.0f, 1.0f);
     sceGuTexOffset(0.0f, 0.0f);
-    sceGuTexImage(
-        0,
-        _font_texture_pot_width,
-        _font_texture_pot_height,
-        _font_texture_pot_width,
-        _font_texture);
 
+    const _psp_texture* bound_texture = nullptr;
     for (int n = 0; n < draw_data->CmdListsCount; n++) {
         const ImDrawList* _draw_list = draw_data->CmdLists[n];
-        const ImDrawVert* _vertex_buffer = _draw_list->VtxBuffer.Data;
-        const ImDrawIdx* _index_buffer = _draw_list->IdxBuffer.Data;
-        int _index_offset = 0;
 
         for (int _command_index = 0; _command_index < _draw_list->CmdBuffer.Size; ++_command_index) {
             const ImDrawCmd* _draw_command = &_draw_list->CmdBuffer[_command_index];
             if (_draw_command->UserCallback) {
                 _draw_command->UserCallback(_draw_list, _draw_command);
-                _index_offset += _draw_command->ElemCount;
+                bound_texture = nullptr;
                 continue;
             }
 
@@ -205,19 +301,34 @@ IMGUI_IMPL_API void ImGui_ImplPSP_RenderDrawData(ImDrawData* draw_data)
                 _clip_y2 = _psp_screen_height;
             }
             if (_clip_x2 <= _clip_x1 || _clip_y2 <= _clip_y1) {
-                _index_offset += _draw_command->ElemCount;
                 continue;
             }
 
-            sceGuScissor(_clip_x1, _clip_y1, _clip_x2, _clip_y2);
+            const ImTextureID texture_id = _draw_command->GetTexID();
+            if (texture_id == ImTextureID_Invalid) {
+                continue;
+            }
+            const _psp_texture* texture = reinterpret_cast<const _psp_texture*>(texture_id);
+            if (bound_texture != texture) {
+                if (!bound_texture || bound_texture->pixel_format != texture->pixel_format || bound_texture->swizzled != texture->swizzled) {
+                    sceGuTexMode(texture->pixel_format, 0, 0, texture->swizzled ? GU_TRUE : GU_FALSE);
+                }
+                sceGuTexImage(0, texture->gu_width, texture->gu_height, texture->stride, texture->pixels);
+                bound_texture = texture;
+            }
+
+            // GU expects the scissor size from its origin
+            sceGuScissor(_clip_x1, _clip_y1, _clip_x2 - _clip_x1, _clip_y2 - _clip_y1);
             const int _index_count = _draw_command->ElemCount;
             _psp_vertex* _vertices = (_psp_vertex*)sceGuGetMemory(_index_count * sizeof(_psp_vertex));
             if (!_vertices) {
                 return;
             }
 
+            const ImDrawVert* _vertex_buffer = _draw_list->VtxBuffer.Data + _draw_command->VtxOffset;
+            const ImDrawIdx* _index_buffer = _draw_list->IdxBuffer.Data + _draw_command->IdxOffset;
             for (int _index = 0; _index < _index_count; ++_index) {
-                ImDrawIdx idx = _index_buffer[_index_offset + _index];
+                ImDrawIdx idx = _index_buffer[_index];
                 const ImDrawVert& _vertex = _vertex_buffer[idx];
 
                 // Screen-space position
@@ -226,8 +337,8 @@ IMGUI_IMPL_API void ImGui_ImplPSP_RenderDrawData(ImDrawData* draw_data)
                 _vertices[_index].z = 0.0f;
 
                 // UV in texels
-                _vertices[_index].u = _vertex.uv.x * (float)_font_texture_width;
-                _vertices[_index].v = _vertex.uv.y * (float)_font_texture_height;
+                _vertices[_index].u = _vertex.uv.x * (float)texture->width;
+                _vertices[_index].v = _vertex.uv.y * (float)texture->height;
 
                 _vertices[_index].color = _vertex.col;
             }
@@ -239,8 +350,6 @@ IMGUI_IMPL_API void ImGui_ImplPSP_RenderDrawData(ImDrawData* draw_data)
                 _index_count,
                 nullptr,
                 _vertices);
-
-            _index_offset += _draw_command->ElemCount;
         }
     }
 }

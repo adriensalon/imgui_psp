@@ -2,6 +2,7 @@
 #include <pspdisplay.h>
 #include <pspgu.h>
 #include <pspkernel.h>
+#include <psputils.h>
 
 #include "imgui.h"
 #include "backends/imgui_impl_psp.h"
@@ -28,6 +29,21 @@ int _callback_thread(SceSize args, void* argp)
     sceKernelRegisterExitCallback(_cbid);
     sceKernelSleepThreadCB();
     return 0;
+}
+
+// Vincent van Gogh, Wheat Field with Cypresses (1889). The Met, Public Domain.
+// https://www.metmuseum.org/art/collection/search/436535
+static constexpr int image_width = 240;
+static constexpr int image_height = 191;
+static constexpr int image_gu_width = 256;
+static constexpr int image_gu_height = 256;
+extern "C" const unsigned char wheat_field_pixels[image_gu_width * image_gu_height * 2];
+
+static ImTextureID create_demo_image()
+{
+    sceKernelDcacheWritebackRange(wheat_field_pixels, sizeof(wheat_field_pixels));
+    return ImGui_ImplPSP_WrapTexture(wheat_field_pixels, image_width, image_height,
+        image_gu_width, image_gu_height, image_gu_width, GU_PSM_5650);
 }
 
 int main()
@@ -67,17 +83,33 @@ int main()
     ImGui::StyleColorsDark();
     if (!ImGui_ImplPSP_Init()) {
         pspDebugScreenPrintf("Impossible to init PSP ImGui backend");
+        ImGui::DestroyContext();
+        sceGuTerm();
+        sceKernelExitGame();
+        return 0;
+    }
+    const ImTextureID image = create_demo_image();
+    if (image == ImTextureID_Invalid) {
+        pspDebugScreenPrintf("Impossible to create demo texture");
+        ImGui_ImplPSP_Shutdown();
+        ImGui::DestroyContext();
+        sceGuTerm();
         sceKernelExitGame();
         return 0;
     }
 
     // Loop
-    int running = 1;
+    bool running = true;
     while (running) {
 
         ImGui_ImplPSP_NewFrame();
         ImGui::NewFrame();
         ImGui::ShowDemoWindow();
+        ImGui::SetNextWindowPos(ImVec2(16, 16), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Wheat Field with Cypresses", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::Image(image, ImVec2(image_width, image_height));
+        }
+        ImGui::End();
         ImGui::Render();
         ImDrawData* draw_data = ImGui::GetDrawData();
 
@@ -93,6 +125,9 @@ int main()
         sceGuSwapBuffers();
     }
 
+    ImGui_ImplPSP_DestroyTexture(image);
+    ImGui_ImplPSP_Shutdown();
+    ImGui::DestroyContext();
     sceGuTerm();
     sceKernelExitGame();
     return 0;
